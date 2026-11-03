@@ -98,6 +98,8 @@ function importInbox_(ss) {
     if (!/\.csv$/i.test(file.getName()) && file.getMimeType() !== MimeType.CSV) continue;
     // 「集中会場…csv」は一覧ではなく集中会場シートを丸ごと入れ替える
     if (/^集中会場/.test(file.getName())) { importFocus_(ss, file); file.moveTo(done); continue; }
+    if (/^おすすめ講師/.test(file.getName())) { importSheetCsv_(ss, file, REC_LECTURER_SHEET, REC_LECTURER_HEADERS); file.moveTo(done); continue; }
+    if (/^おすすめ会場/.test(file.getName())) { importSheetCsv_(ss, file, REC_VENUE_SHEET, REC_VENUE_HEADERS); file.moveTo(done); continue; }
     list.push(file);
   }
   // 撮り直しの新しい方が後から効くよう、置いた順に処理する
@@ -253,14 +255,18 @@ function doGet(e) {
   const props = PropertiesService.getScriptProperties();
   if (!p.token || p.token !== props.getProperty('API_TOKEN')) return json_({ error: 'unauthorized' });
   if (p.action === 'focus') return json_(listFocus_(SpreadsheetApp.openById(props.getProperty('SHEET_ID'))));
+  if (p.action === 'guide') return json_(seminarGuide_(SpreadsheetApp.openById(props.getProperty('SHEET_ID'))));
+  if (p.action === 'gpt_settings') return json_(gptSettings_(ScriptApp.getService().getUrl()));
   if (e.pathInfo || (p.action && p.action !== 'search')) return handleAttendance_(e);  // 参加者管理（参加者管理.gs）
 
   const ss = SpreadsheetApp.openById(props.getProperty('SHEET_ID'));
   const rules = readFocus_(ss);
   let rows = filterRows_(readRows_(getListSheet_(ss)), p);
   if (String(p.focus) === 'true') rows = rows.filter(r => focusOf_(r, rules));
+  const rec = readRecommend_(ss);
+  if (p.recommend) rows = rows.filter(r => recommendFilter_(r, rec, p.recommend));
   const lecturers = lecturerMap_(ss);
-  const items = rows.slice(0, MAX_ROWS).map(r => toItem_(r, lecturers, rules));
+  const items = rows.slice(0, MAX_ROWS).map(r => Object.assign(toItem_(r, lecturers, rules), recommendOf_(r, rec)));
   const res = { count: rows.length, returned: items.length, conditions: describe_(p), items: items,
                 focus_count: rows.filter(r => focusOf_(r, rules)).length };
   // 一覧に載っていない集中会場（表彰式・大会など）も、期間内なら別枠で返す
@@ -282,7 +288,9 @@ function filterRows_(rows, p) {
   const from = p.month ? monthStart_(p.month) : parseDate_(p.from || '');
   const to = p.month ? monthEnd_(p.month) : parseDate_(p.to || '');
   const includeCanceled = String(p.include_canceled || 'true') !== 'false';
+  const closed = String(p.closed) === 'true';  // クローズの回（種別の頭がC：CBE・CBT など）
   return rows.filter(r => {
+    if (closed && !/^C/i.test(String(r[2]))) return false;
     const d = parseDate_(r[0]);
     if (from && (!d || d < from)) return false;
     if (to && (!d || d > to)) return false;
@@ -463,6 +471,8 @@ function describe_(p) {
   if (p.venue) parts.push('会場:' + p.venue);
   if (String(p.include_canceled) === 'false') parts.push('中止除く');
   if (String(p.focus) === 'true') parts.push('🔥集中会場');
+  if (p.recommend) parts.push('おすすめ（' + p.recommend + '）');
+  if (String(p.closed) === 'true') parts.push('クローズ');
   return parts.length ? parts.join('・') : '全件';
 }
 
@@ -522,6 +532,8 @@ function chatgptSettings() {
     responses: { '200': { description: '検索結果' } },
   } };
   addAttendanceParams_(schema.paths[m[1]].get);  // 参加者管理（参加者管理.gs）
+  // 2026-11 以降、GPTは確認専用（登録・変更は Claude）。B4・B5 は確認専用の設定を書く
+  const ro = gptSettings_(url);
   const instructions = [
     'あなたはJPの秘書です。全厚済セミナーの予定を seminarApi アクションで調べて答えます。',
     '・「PBSだけ」「大阪だけ」「12月」「来月」などの条件を type / pref / month に変換して呼び出す。月は今日の日付から yyyy-mm に直す。',
@@ -536,8 +548,8 @@ function chatgptSettings() {
   ].join('\n') + attendanceInstructions_();
   sh.getRange('A3:B5').setValues([
     ['使い方', 'ChatGPT → GPTを作成 → 構成：「指示」にB4、アクション →「スキーマ」にB5を貼る（認証：なし）'],
-    ['指示（Instructions）', instructions],
-    ['スキーマ（Schema）', JSON.stringify(schema, null, 2)],
+    ['指示（Instructions）', ro.instructions || instructions],
+    ['スキーマ（Schema）', ro.schema || JSON.stringify(schema, null, 2)],
   ]);
   sh.getRange('B3:B5').setWrap(true).setVerticalAlignment('top');
   sh.setColumnWidth(1, 160);
@@ -626,6 +638,146 @@ function listFocus_(ss) {
   const rows = readRows_(getListSheet_(ss));
   return { count: rules.length, focus: rules.map(f => ({ date: f['開催日'], region: f['地域'], lecturer: f['講師'], type: f['種別'], note: f['内容'],
     matched: rows.filter(r => focusOf_(r, [f])).map(r => toItem_(r, null, null)) })) };
+}
+
+// ===== おすすめ講師・おすすめ会場 =====
+// 「おすすめ講師」シート：講師｜理由、「おすすめ会場」シート：会場｜地域｜理由。
+// 取り込み待ちに「おすすめ講師…csv」「おすすめ会場…csv」を置くと、そのシートを丸ごと入れ替える。
+const REC_LECTURER_SHEET = 'おすすめ講師';
+const REC_LECTURER_HEADERS = ['講師', '理由'];
+const REC_VENUE_SHEET = 'おすすめ会場';
+const REC_VENUE_HEADERS = ['会場', '地域', '理由'];
+
+function readSheetObjects_(ss, name, headers) {
+  const sh = ss.getSheetByName(name);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, headers.length).getDisplayValues().filter(r => r[0])
+    .map(r => headers.reduce((o, h, i) => (o[h] = String(r[i]).trim(), o), {}));
+}
+
+function readRecommend_(ss) {
+  return { lecturers: readSheetObjects_(ss, REC_LECTURER_SHEET, REC_LECTURER_HEADERS),
+           venues: readSheetObjects_(ss, REC_VENUE_SHEET, REC_VENUE_HEADERS) };
+}
+
+function importSheetCsv_(ss, file, name, headers) {
+  const rows = Utilities.parseCsv(file.getBlob().getDataAsString('UTF-8'))
+    .filter(l => l[0] && l[0] !== headers[0]).map(l => headers.map((h, i) => String(l[i] || '').trim()));
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  if (sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, headers.length).clearContent();
+  if (rows.length) sh.getRange(2, 1, rows.length, headers.length).setNumberFormat('@').setValues(rows);
+}
+
+// 一覧の1行のおすすめ講師・おすすめ会場
+function recommendOf_(r, rec) {
+  const lec = String(r[3]).replace(/\s/g, '');
+  const venue = String(r[5]).replace(/\s/g, '');
+  const ls = rec.lecturers.filter(x => lec.indexOf(String(x['講師']).replace(/\s/g, '')) >= 0);
+  const vs = rec.venues.filter(x => venue.indexOf(String(x['会場']).replace(/\s/g, '')) >= 0
+    && (!x['地域'] || (FOCUS_REGIONS[x['地域']] || splitList_(x['地域'])).some(y => String(r[4]).indexOf(y.replace(/[都道府県]$/, '')) === 0)));
+  return { recommended_lecturers: ls.map(x => ({ name: x['講師'], reason: x['理由'] })),
+           recommended_venue: vs.length ? { name: vs[0]['会場'], reason: vs[0]['理由'] } : null };
+}
+
+function recommendFilter_(r, rec, kind) {
+  const o = recommendOf_(r, rec);
+  if (kind === 'lecturer') return o.recommended_lecturers.length > 0;
+  if (kind === 'venue') return !!o.recommended_venue;
+  return o.recommended_lecturers.length > 0 || !!o.recommended_venue;
+}
+
+// action=guide：ChatGPT・Claude が台帳の決まりごとと、おすすめ・集中会場をまとめて知るための案内
+function seminarGuide_(ss) {
+  const rules = readFocus_(ss);
+  const rows = readRows_(getListSheet_(ss));
+  const rec = readRecommend_(ss);
+  const types = [];
+  rows.forEach(r => { if (types.indexOf(r[2]) < 0) types.push(r[2]); });
+  return {
+    types_in_list: types,
+    type_rules: {
+      PBS: 'PBS', BE: 'BE', BT: 'BT', BS: 'BS', BM: 'BM', 'コンベンション': 'コンベンション（大会）', '分科会': '分科会',
+      'C+種別': '頭のCはクローズ（例 CBE＝クローズBE、CBT＝クローズBT）。closed=true でクローズの回だけ',
+    },
+    marks: {
+      '🔥': '集中会場（JPが指定した絶対行くべき回）。開催日の横に付く。focus=true で集中会場だけ',
+      '⭐講師': 'おすすめ講師（recommended_lecturers）。recommend=lecturer で絞り込み',
+      '📍会場': 'おすすめ会場（recommended_venue）。recommend=venue で絞り込み',
+      '（中止）': '中止の回（canceled=true）',
+      '…※': '元画面で名前が切れている。推測で補わない',
+    },
+    recommended_lecturers: rec.lecturers.map(x => ({ name: x['講師'], reason: x['理由'] })),
+    recommended_venues: rec.venues.map(x => ({ name: x['会場'], region: x['地域'], reason: x['理由'] })),
+    focus: rules.map(f => ({ date: f['開催日'], region: f['地域'], note: f['内容'],
+      listed: rows.filter(r => focusOf_(r, [f])).map(r => ({ date: r[0], time: String(r[1]).replace('\n', '〜'), type: r[2], lecturer: r[3], venue: r[5] })) })),
+    list_count: rows.length,
+  };
+}
+
+// ===== ChatGPT（セミナー台帳GPT）の設定：確認専用 =====
+// 登録・変更は Claude で行う決まり（JP指定）なので、GPTには読み取りのアクションだけを渡す。
+function gptSettings_(url) {
+  const m = String(url || '').match(/^https:\/\/script\.google\.com(\/(?:a\/[^\/]+\/)?macros\/s\/[^\/]+\/exec)/);
+  if (!m) return { error: 'no_url' };
+  const token = PropertiesService.getScriptProperties().getProperty('API_TOKEN');
+  const q = (name, desc, extra) => Object.assign({ name: name, in: 'query', schema: { type: 'string' }, description: desc }, extra || {});
+  const schema = { openapi: '3.1.0', info: { title: '全厚済セミナー台帳（確認用）', version: '2.0.0' },
+    servers: [{ url: 'https://script.google.com' }], paths: {} };
+  schema.paths[m[1]] = { get: {
+    operationId: 'seminarLedger',
+    summary: '全厚済セミナー台帳の確認（セミナー検索・集中会場・おすすめ・参加者名簿・人別の予定）。登録・変更はできない',
+    parameters: [
+      q('token', '合言葉（常にこの値）', { required: true, schema: { type: 'string', enum: [token] } }),
+      q('action', 'search=セミナー検索（既定）/ guide=決まりごと・おすすめ講師・おすすめ会場・集中会場の一覧 / focus=集中会場と当たった回 / roster=セミナーの参加者名簿 / history=人が参加予定のセミナー / people=人物検索 / followups=連絡リスト / changes=変更履歴',
+        { schema: { type: 'string', enum: ['search', 'guide', 'focus', 'roster', 'history', 'people', 'followups', 'changes'] } }),
+      q('type', '種別 PBS/BE/BT/BS/BM/コンベンション/分科会/CBE/CBT など。複数はカンマ区切り。クローズは頭にC'),
+      q('closed', 'true でクローズの回（CBE・CBT など）だけ'),
+      q('pref', '都道府県。例 大阪, 兵庫。複数はカンマ区切り'),
+      q('month', '対象月 yyyy-mm'), q('from', '開始日 yyyy/mm/dd'), q('to', '終了日 yyyy/mm/dd'),
+      q('lecturer', '講師名（部分一致、姓だけでよい）'), q('venue', '会場名（部分一致）'),
+      q('focus', 'true で集中会場（🔥）だけ。一覧に無い集中会場は focus_unlisted に入る'),
+      q('recommend', 'lecturer=おすすめ講師の回 / venue=おすすめ会場の回 / any=どちらか', { schema: { type: 'string', enum: ['lecturer', 'venue', 'any'] } }),
+      q('include_canceled', '中止の回を含めるか。既定 true', { schema: { type: 'string', enum: ['true', 'false'] } }),
+      q('format', 'pdf=一覧表PDF、calendar=顔写真入りカレンダーPDF（search・roster・history）', { schema: { type: 'string', enum: ['json', 'pdf', 'calendar'] } }),
+      q('seminar_id', 'roster：セミナーID（検索結果の seminar_id）'),
+      q('date', 'roster：開催日 yyyy-mm-dd（seminar_id が無い時）'), q('start', 'roster：開始時刻 hh:mm'),
+      q('name', 'history・people・changes：氏名（さん付け不要）'),
+      q('status', 'history の絞り込み（参加予定 など）'),
+      q('sort', 'roster：new で未登録新規→登録済み新規→その他'), q('new_only', 'roster：true で新規の人だけ'),
+      q('kind', 'followups：waiting/today/not_followed'), q('limit', 'changes の件数'),
+    ],
+    responses: { '200': { description: '結果' } },
+  } };
+  const instructions = [
+    'あなたはJPの秘書です。全厚済セミナー台帳（Googleスプレッドシート）を seminarLedger アクションで調べて答えます。台帳の確認専用で、登録・変更はできません。',
+    '【必ず守る】',
+    '・答える前に必ず seminarLedger を呼ぶ。記憶や推測で答えない。データに無いことは「台帳に無い」と答える。',
+    '・参加者の追加・不参加・変更を頼まれたら「登録・変更はClaudeでお願いします」と答える。',
+    '・日付は今日を基準に直す。月だけなら今日以降で一番近いその月。',
+    '【セミナー検索 action=search】',
+    '・「PBSだけ」「大阪」「12月」「岡田さんの回」などを type / pref / month / lecturer に変換する。',
+    '・並びは「開催日｜時間（開始〜終了）｜種別｜講師名｜都道府県｜会場｜主催者」。',
+    '・種別：頭のCはクローズ（CBE＝クローズBE、CBT＝クローズBT）。「クローズの回」は closed=true。コンベンション・分科会もそのまま種別にある。',
+    '・中止（canceled=true）は「中止」と書く。会場の「…※」は名前が切れている印で、補わない。',
+    '・PDF は format=pdf、カレンダーは format=calendar で、返った pdf_url を伝える。',
+    '【印（必ず表示する）】',
+    '・🔥＝集中会場（絶対行くべき回）。focus=true の回は開催日の横に🔥（date に付いている）。「集中会場」「絶対行くべき」は focus=true で呼び、focus_unlisted（一覧に無い表彰式・大会など）も🔥付きで別枠に書く。',
+    '・⭐＝おすすめ講師（recommended_lecturers に名前がある回）。講師名の横に⭐と理由を添える。「おすすめ講師」は recommend=lecturer。',
+    '・📍＝おすすめ会場（recommended_venue がある回）。会場の横に📍と理由。「おすすめ会場」は recommend=venue。',
+    '・「おすすめは？」「どの講師がいい？」と聞かれたら action=guide を呼び、recommended_lecturers・recommended_venues・focus を答える。おすすめが空なら「まだ登録されていません」。',
+    '・講師は lecturer_info の display（例 青木弘幸（群馬県））で示し、motto があれば添える。',
+    '【参加者の確認】',
+    '・「このセミナーの参加者」→ action=roster（seminar_id、無ければ date・lecturer）。groups の順にリーダーごとに並べ、参加予定の人数を書く。リーダー（不参加）は参加人数に数えず「リーダー：〇〇」。',
+    '・名前の後ろ：◎＝未登録新規、◯⭐＝登録済み新規（new_kind）、※＝チケット確保（ticket）。ticket_spare=true は「チケット余り」と書く。「新規優先」は sort=new。',
+    '・「〇〇さんはどこに参加予定？」→ action=history, name, status=参加予定。',
+    '・音声で読む時は件数を先に言い、10件を超えたら最初の10件と残りの件数を伝え、画面かPDFを案内する。',
+  ].join('\n');
+  return { instructions: instructions, instructions_length: instructions.length, schema: JSON.stringify(schema, null, 2) };
 }
 /**
  * 全厚済セミナー：参加者管理（「コード.gs」と同じプロジェクトに追加するファイル）

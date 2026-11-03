@@ -148,3 +148,11 @@ LINEの文章・名簿を貼るだけで台帳が更新される。Claude Code�
 - 一覧の回と「同じ日・同じ地域（大阪＝大阪府、名古屋岐阜＝愛知県・岐阜県、福岡＝福岡県）・講師の名前（姓か名）が含まれる・種別が合う」時に🔥。
 - 検索結果の各回に focus / mark=🔥 / focus_note。focus=true で集中会場だけ、その時は一覧に無い集中会場（表彰式・大会など）も focus_unlisted で返す。一覧シート・検索結果・PDFは開催日の横に🔥（シートは行もオレンジ。読む時は🔥を外す）、カレンダーPDFは日にちの横と時刻の前に🔥。
 - action=focus で、集中会場ごとに一覧のどの回に当たったかを確認できる。
+
+## ChatGPT（セミナー台帳GPT）は確認専用（2026-11-03）
+
+- GPTに渡すのは読み取りのアクションだけ（search / guide / focus / roster / history / people / followups / changes）。登録・変更は Claude（Make ツール 8111196）。
+- 指示文とスキーマは `?action=gpt_settings` で取得できる（関数 chatgptSettings を実行すると「ChatGPT設定」B4・B5 にも同じものが入る）。
+- action=guide：種別の決まり（頭のC＝クローズ）、印（🔥集中会場・⭐おすすめ講師・📍おすすめ会場）、おすすめ講師・おすすめ会場・集中会場の一覧。
+- 検索：closed=true でクローズ（CBE・CBT…）だけ、recommend=lecturer/venue/any でおすすめの回だけ。各回に recommended_lecturers・recommended_venue。
+- 「おすすめ講師」シート（講師｜理由）、「おすすめ会場」シート（会場｜地域｜理由）。取り込み待ちに `おすすめ講師…csv` / `おすすめ会場…csv` を置くと丸ごと入れ替え。
