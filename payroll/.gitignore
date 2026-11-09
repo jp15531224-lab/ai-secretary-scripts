@@ -1,0 +1,9 @@
+# 給与データ・個人情報は絶対にコミットしない
+*.xlsx
+*.xls
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.json
+__pycache__/
