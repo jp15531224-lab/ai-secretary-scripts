@@ -14,8 +14,11 @@ def commute_limit(n):          # mirrors the workbook rule (令和7年改正後�
 def calc(wv, t2, sheet, pm, emp, special_prices):
     """wv: openpyxl data_only workbook of the ORIGINAL; t2: {grade: (basic, ot, holiday)}"""
     ws = wv[sheet]; b = lambda k: row(pm, k)
-    grade = ws.cell(2, 4).value
-    basic, ot_rate, hol_rate = t2[grade]
+    grade = ws[f"D{b('header_date')}"].value          # 区分 (target block)
+    if ws[f"B{b('shokumu')}"].value == "職務手当" and grade in t2:   # 正社員様式: 表2を参照
+        basic, ot_rate, hol_rate = t2[grade]
+    else:                                              # アルバイト様式: 日給は前月から引継ぎ(表2を参照しない)
+        basic = ws[f"E{b('basic')}"].value; ot_rate = hol_rate = None
     shokumu = ws[f"C{b('shokumu')}"].value or 0
     days = emp.get("出勤数", 0)
     items = []
@@ -32,6 +35,8 @@ def calc(wv, t2, sheet, pm, emp, special_prices):
         r = (basic + shokumu) * 0.7
         items.append(("有給手当", emp["有休"], r, r * emp["有休"], "課税"))
     n = ws["N4"].value
+    if n is None:
+        n = 0
     p = 20 if n < 10 else 15
     daily = (n - 2) * p * 2
     if days and daily > 0:
