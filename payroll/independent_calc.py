@@ -44,6 +44,7 @@ def calc(wv, t2, sheet, pm, emp, special_prices):
         lim = commute_limit(n)
         amt = cd * daily if math.ceil(cd * daily) < lim else lim
         items.append(("通勤手当(限度額あり)", cd, daily, amt, "非課税"))
+    if emp.get("早朝5"): items.append(("早朝(5時台)", emp["早朝5"], 4000, 4000 * emp["早朝5"], "課税"))
     if emp.get("早朝"): items.append(("早朝(6時15分まで)", emp["早朝"], 2000, 2000 * emp["早朝"], "課税"))
     for f, (lab, price) in special_prices.items():
         if emp.get(f): items.append((lab, emp[f], price, price * emp[f], "課税"))

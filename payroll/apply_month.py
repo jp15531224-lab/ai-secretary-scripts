@@ -6,17 +6,26 @@ import json, sys, re
 from xlsx_patch import XlsxPackage
 from layout import row, OFF, SLOT_UNIT, block_base
 
-# photo column -> (label used in Excel, photo unit price, how to place)
+# photo column -> label used in Excel, photo unit price, unit of the その他手当 row.
+# Defaults; a month's attendance.json may add/override them under "allowances".
 SPECIAL = {
-    "高所作業":        dict(label="高所作業",        price=5000),
-    "測量手当1":       dict(label="測量手当",        price=3000),
-    "測量手当2":       dict(label="測量手当②",      price=2000),
-    "危険木伐採作業1": dict(label="危険木伐採作業①", price=5000),
-    "危険木伐採作業2": dict(label="危険木伐採作業②", price=3000),
+    "高所作業":        dict(label="高所作業",        price=5000, unit="/日"),
+    "測量手当1":       dict(label="測量手当",        price=3000, unit="/日"),
+    "測量手当2":       dict(label="測量手当②",      price=2000, unit="/日"),
+    "危険木伐採作業1": dict(label="危険木伐採作業①", price=5000, unit="/日"),
+    "危険木伐採作業2": dict(label="危険木伐採作業②", price=3000, unit="/日"),
 }
 BASIC_FIELDS = [("出勤数", "basic"), ("休日出勤", "holiday"), ("残業", "overtime"),
-                ("有休", "paid_leave"), ("早朝", "early615")]
-EARLY615_PRICE = 2000
+                ("有休", "paid_leave"), ("早朝5", "early5"), ("早朝", "early615")]
+# fixed 早朝 rows: photo field -> (row key, Excel label, photo price)
+EARLY_ROWS = {"早朝5": ("early5", "早朝(5時台)", 4000), "早朝": ("early615", "早朝(6時15分まで)", 2000)}
+
+
+def allowances(data):
+    sp = {k: dict(v) for k, v in SPECIAL.items()}
+    for k, v in data.get("allowances", {}).items():
+        sp[k] = dict(sp.get(k, {}), **v)
+    return sp
 
 
 def cell_value(pkg, sheet, ref):
@@ -34,7 +43,7 @@ def cell_value(pkg, sheet, ref):
     return "num", float(v.group(1))
 
 
-def plan_employee(pkg, emp, pm):
+def plan_employee(pkg, emp, pm, special=SPECIAL):
     sh = emp["sheet"]; plan = []; issues = []
     for field, key in BASIC_FIELDS:
         q = emp.get(field)
@@ -45,13 +54,16 @@ def plan_employee(pkg, emp, pm):
         if kind is not None:
             issues.append(f"{sh}!G{r} は既に値/数式あり({cur}) → 入力保留"); continue
         plan.append(dict(sheet=sh, ref=f"G{r}", value=q, item=field))
-    if emp.get("早朝"):
-        r = row(pm, "early615")
+    for field, (key, want, price) in EARLY_ROWS.items():
+        if not emp.get(field):
+            continue
+        r = row(pm, key)
         lab = cell_value(pkg, sh, f"B{r}")[1]
-        k, c = cell_value(pkg, sh, f"C{r}")
-        if lab != "早朝(6時15分まで)":
-            issues.append(f"{sh}!B{r} が『早朝(6時15分まで)』ではない({lab})")
-        plan[-1]["note"] = f"単価はC{r}（{c}）を参照。写真単価{EARLY615_PRICE}円"
+        if lab != want:
+            issues.append(f"{sh}!B{r} が『{want}』ではない({lab})")
+        for p in plan:
+            if p["ref"] == f"G{r}":
+                p["note"] = f"単価はC{r}を参照（前月から引継ぎ）。写真単価{price}円"
     # special allowances -> その他手当 slots of the target block
     base = block_base(pm)
     slots = []
@@ -60,7 +72,7 @@ def plan_employee(pkg, emp, pm):
         slots.append(dict(r=r, off=off, B=cell_value(pkg, sh, f"B{r}"), C=cell_value(pkg, sh, f"C{r}"),
                           G=cell_value(pkg, sh, f"G{r}")))
     used = set()
-    for field, spec in SPECIAL.items():
+    for field, spec in special.items():
         q = emp.get(field)
         if not q:
             continue
@@ -77,12 +89,21 @@ def plan_employee(pkg, emp, pm):
                                  note=f"対象月ブロックのみ単価 {s['C'][1]:.0f}→{price}（写真単価を優先）"))
             plan.append(dict(sheet=sh, ref=f"G{s['r']}", value=q, item=field, note=f"既存行『{lab}』"))
         else:
+            unit = spec.get("unit", "/日")
             free = [s for s in slots if s["B"][0] is None and s["C"][0] is None and s["G"][0] is None
-                    and SLOT_UNIT[s["off"]] == "/日" and s["r"] not in used]
-            if not free:
-                issues.append(f"{sh}: {field} を入れる空き『その他手当』行がない"); continue
-            s = free[0]; used.add(s["r"])
-            plan += [dict(sheet=sh, ref=f"B{s['r']}", value=lab, item=field, note="その他手当欄に手当名を入力"),
+                    and s["r"] not in used]
+            same = [s for s in free if SLOT_UNIT[s["off"]] == unit]
+            if same:
+                s = same[0]; note = "その他手当欄に手当名を入力"
+            else:
+                other = [s for s in free if SLOT_UNIT[s["off"]] == "/日"] or free
+                if not other:
+                    issues.append(f"{sh}: {field} を入れる空き『その他手当』行がない"); continue
+                s = other[0]
+                note = f"『{unit}』の空き行がないため『{SLOT_UNIT[s['off']]}』行に入力（単位表示のみ相違・金額は同じ）"
+                issues.append(f"{sh}!B{s['r']}: {field} 単位表示が{SLOT_UNIT[s['off']]}（本来{unit}）")
+            used.add(s["r"])
+            plan += [dict(sheet=sh, ref=f"B{s['r']}", value=lab, item=field, note=note),
                      dict(sheet=sh, ref=f"C{s['r']}", value=price, item=field),
                      dict(sheet=sh, ref=f"G{s['r']}", value=q, item=field)]
     return plan, issues
@@ -96,9 +117,9 @@ def main():
     pkg = XlsxPackage(src)
     allplan, allissues = [], []
     for emp in data["employees"]:
-        if "sheet" not in emp or (only and emp["sheet"] not in only):
+        if "sheet" not in emp or emp.get("hold") or (only and emp["sheet"] not in only):
             continue
-        p, i = plan_employee(pkg, emp, pm)
+        p, i = plan_employee(pkg, emp, pm, allowances(data))
         allplan += p; allissues += i
     for p in allplan:
         pkg.set_value(p["sheet"], p["ref"], p["value"], allow_overwrite=p.get("overwrite", False))

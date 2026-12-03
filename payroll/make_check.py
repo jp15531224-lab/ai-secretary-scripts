@@ -6,7 +6,7 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from layout import row, block_base
 from independent_calc import calc
-from apply_month import SPECIAL
+from apply_month import allowances
 
 orig, out, att, planf, difff, notesf, chk = sys.argv[1:8]
 sheets = sys.argv[8:]
@@ -20,7 +20,7 @@ for r in range(3, 153):
     g = wo["表2"].cell(r, 1).value
     if g is not None:
         t2[g] = (wo["表2"].cell(r, 2).value, wo["表2"].cell(r, 4).value, wo["表2"].cell(r, 8).value)
-special = {f: (s["label"], s["price"]) for f, s in SPECIAL.items()}
+special = {f: (s["label"], s["price"]) for f, s in allowances(A).items()}
 
 wb = openpyxl.Workbook()
 H = Font(bold=True, color="FFFFFF"); HF = PatternFill("solid", fgColor="305496")
@@ -49,20 +49,25 @@ ws.column_dimensions["A"].width = 120
 
 # ---- 勤務実績_読取
 ws = wb.create_sheet("勤務実績_読取")
-cols = ["出勤数", "休日出勤", "残業", "有休", "早朝", "危険木伐採作業1", "危険木伐採作業2", "高所作業", "測量手当1", "測量手当2"]
+cols = A.get("columns") or ["出勤数", "休日出勤", "残業", "有休", "早朝", "危険木伐採作業1", "危険木伐採作業2",
+                           "高所作業", "測量手当1", "測量手当2"]
+_sp = allowances(A)
+_fixed = {"出勤数": "出勤数(日)\n休出含・有休除", "休日出勤": "休日出勤(日)", "残業": "残業(h)", "有休": "有休(日)",
+          "早朝5": "早朝5時台(回)\n@4,000", "早朝": "早朝(回)\n@2,000"}
+heads = [_fixed.get(c) or f"{_sp[c]['label']}({_sp[c].get('unit', '/日')[1:]})\n@{_sp[c]['price']:,}" for c in cols]
+excl = A.get("totals_exclude_dept", {})   # e.g. {"出勤数": ["アルバイト"]}: 写真の合計欄に含まれない課
 rows = []
 for e in A["employees"]:
-    st = ("今回入力済(検証対象)" if e.get("sheet") in sheets else
+    st = ("保留(要確認)" if e.get("hold") else "今回入力済" if e.get("sheet") in sheets else
           ("Excelシートあり・未入力(承認後に処理)" if e.get("sheet") else "Excelにシートなし(対象外か要確認)"))
     rows.append([e["dept"], e["photo_name"], e.get("sheet", "")] + [e.get(c) for c in cols] + [st, e.get("note", "")])
-tot = ["", "合計(読取値)", ""] + [sum(e.get(c, 0) or 0 for e in A["employees"]) for c in cols] + ["", ""]
+tot = ["", "合計(読取値)", ""] + [sum(e.get(c, 0) or 0 for e in A["employees"] if e["dept"] not in excl.get(c, []))
+                                    for c in cols] + ["", ""]
 ph = ["", "写真の合計欄", ""] + [A["photo_totals"][c] for c in cols] + ["", ""]
 jd = ["", "照合", ""] + ["一致" if abs(tot[3 + i] - ph[3 + i]) < 1e-9 else "不一致" for i in range(len(cols))] + ["", ""]
-table(ws, ["課", "写真の氏名", "Excelシート", "出勤数(日)\n休出含・有休除", "休日出勤(日)", "残業(h)", "有休(日)",
-           "早朝(回)\n@2,000", "危険木伐採1(日)\n@5,000", "危険木伐採2(日)\n@3,000", "高所作業(日)\n@5,000",
-           "測量手当(日)\n@3,000", "測量手当(日)\n@2,000", "状態", "備考"], rows + [tot, ph, jd],
-      [10, 11, 10, 11, 9, 8, 8, 9, 11, 11, 10, 10, 10, 26, 40])
-for c in range(1, 16):
+table(ws, ["課", "写真の氏名", "Excelシート"] + heads + ["状態", "備考"], rows + [tot, ph, jd],
+      [10, 11, 10] + [11] * len(cols) + [26, 40])
+for c in range(1, len(cols) + 6):
     ws.cell(len(rows) + 4, c).fill = OK
 
 # ---- 手当計算_検算 / 合計検算
@@ -121,7 +126,8 @@ for d in DF["inputs"]:
         return float(m.group(1))
     drow.append([inv.get(d["part"], d["part"]), d["ref"], "入力値", val(d["old"]), val(d["new"])])
 drow.append(["(数式の計算結果キャッシュ)", f"{DF['cached']}セル", "再計算結果", "旧結果", "新結果 (数式自体は不変)"])
-drow.append(["(ブック設定)", "calcPr", "設定", DF["calcPr"][0], DF["calcPr"][1] + "  ※Excelで開いた時に全再計算"])
+if DF.get("calcPr"):
+    drow.append(["(ブック設定)", "calcPr", "設定", DF["calcPr"][0], DF["calcPr"][1] + "  ※Excelで開いた時に全再計算"])
 drow.append(["(共有文字列)", "追加", "文字列", "", " / ".join(DF["new_shared_strings"])])
 drow.append(["(検証結果)", "", "", f"同一パーツ {DF['identical_parts']}個", "変更パーツ: " + ", ".join(DF["changed_parts"])])
 drow.append(["(検証結果)", "", "", "エラー", "なし" if not DF["errors"] else " / ".join(DF["errors"])])
