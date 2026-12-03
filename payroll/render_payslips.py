@@ -14,6 +14,7 @@ from layout import block_base
 ap = argparse.ArgumentParser()
 ap.add_argument("book"); ap.add_argument("pm", type=int); ap.add_argument("out")
 ap.add_argument("--fit", action="store_true"); ap.add_argument("--mdw", type=int, default=8)
+ap.add_argument("--lr-margin-mm", type=float, default=None, help="PDFのみ左右余白(mm)・左右中央寄せ。元xlsxの右余白0で右端が切れる対策")
 ap.add_argument("sheets", nargs="+")
 a = ap.parse_args()
 pkg = XlsxPackage(a.book)
@@ -28,7 +29,8 @@ with LO() as lo:
                 re.finditer(r'<col min="(\d+)" max="(\d+)" width="([\d.]+)"', xml)]
         excel_col_widths_to_lo(doc, s, cols, a.mdw)
         tmp = f"{a.out}.{i}.pdf"
-        info = export_range_pdf(doc, s, addr, tmp, fit_one_page=a.fit)
+        info = export_range_pdf(doc, s, addr, tmp, fit_one_page=a.fit,
+                                   lr_margin=None if a.lr_margin_mm is None else int(a.lr_margin_mm * 100))
         parts.append(tmp)
         print(s, addr, info)
     doc.close(True)

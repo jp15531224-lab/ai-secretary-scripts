@@ -95,11 +95,14 @@ def excel_col_widths_to_lo(doc, sheet_name, xml_cols, mdw):
             sh.Columns.getByIndex(c - 1).Width = hmm
 
 
-def export_range_pdf(doc, sheet_name, addr, out_pdf, fit_one_page=False):
+def export_range_pdf(doc, sheet_name, addr, out_pdf, fit_one_page=False, lr_margin=None):
+    """lr_margin: left/right margin in 1/100 mm for the PDF only (in-memory; the xlsx is never saved)."""
     sh = doc.Sheets.getByName(sheet_name)
     ps = doc.StyleFamilies.getByName("PageStyles").getByName(sh.PageStyle)
     if fit_one_page:
         ps.ScaleToPagesX = 1; ps.ScaleToPagesY = 1
+    if lr_margin is not None:
+        ps.LeftMargin = lr_margin; ps.RightMargin = lr_margin; ps.CenterHorizontally = True
     cr = sh.getCellRangeByName(addr)
     fd = uno.Any("[]com.sun.star.beans.PropertyValue", (_P("Selection", cr), _P("ExportNotes", False)))
     doc.storeToURL(uno.systemPathToFileUrl(os.path.abspath(out_pdf)),
