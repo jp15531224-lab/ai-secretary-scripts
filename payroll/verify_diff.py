@@ -33,6 +33,12 @@ def formula(x):
 
 def main():
     o, n, pm, rep = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+    approved = set()            # optional plan.json: formula cells JP approved to change (target block only)
+    if len(sys.argv) > 5:
+        from xlsx_patch import XlsxPackage
+        part = XlsxPackage(n).sheet_xml
+        approved = {(part[p["sheet"]], p["ref"]) for p in json.load(open(sys.argv[5], encoding="utf-8"))["plan"]
+                    if p.get("replace_formula")}
     lo, hi = block_base(pm), block_base(pm) + 27
     zo, zn = zipfile.ZipFile(o), zipfile.ZipFile(n)
     res = dict(identical_parts=0, changed_parts=[], errors=[], inputs=[], cached=0)
@@ -57,7 +63,12 @@ def main():
                 if attr(xa, "s") != attr(xb, "s"):
                     res["errors"].append(f"{name}!{ref} style changed")
                 fa, fb = formula(xa), formula(xb)
+                r = int(re.match(r"[A-Z]+(\d+)", ref).group(1))
                 if fa != fb:
+                    if (name, ref) in approved and lo <= r <= hi:
+                        res["inputs"].append(dict(part=name, ref=ref, old=xa, new=xb, approved=True))
+                        res.setdefault("approved_formula_changes", []).append(f"{name}!{ref}")
+                        continue
                     res["errors"].append(f"{name}!{ref} formula changed")
                 if fa is None:
                     r = int(re.match(r"[A-Z]+(\d+)", ref).group(1))
@@ -85,6 +96,7 @@ def main():
     print("input cells:", len(res["inputs"]), " cached-result cells:", res["cached"])
     print("new shared strings:", res.get("new_shared_strings"))
     print("calcPr:", res.get("calcPr"))
+    print("approved formula changes:", res.get("approved_formula_changes"))
     print("ERRORS:", res["errors"] or "none")
     return 1 if res["errors"] else 0
 

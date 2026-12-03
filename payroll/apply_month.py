@@ -45,8 +45,16 @@ def cell_value(pkg, sheet, ref):
 
 def plan_employee(pkg, emp, pm, special=SPECIAL):
     sh = emp["sheet"]; plan = []; issues = []
+    bo = emp.get("basic_override")          # JP承認済: 対象月ブロックの基本給単価・単位を変更
+    if bo:
+        rb = row(pm, "basic")
+        plan.append(dict(sheet=sh, ref=f"E{rb}", value=bo["rate"], replace_formula=True, item="基本給単価",
+                         note=f"対象月ブロックのみ基本給単価を{bo['rate']:,}円{bo['unit']}に変更（JP指示）"))
+        plan.append(dict(sheet=sh, ref=f"F{rb}", value=bo["unit"], overwrite=True, item="基本給単位"))
     for field, key in BASIC_FIELDS:
         q = emp.get(field)
+        if field == "出勤数" and "basic_qty" in emp:
+            q = emp["basic_qty"]
         if not q:
             continue
         r = row(pm, key)
@@ -100,8 +108,13 @@ def plan_employee(pkg, emp, pm, special=SPECIAL):
                 if not other:
                     issues.append(f"{sh}: {field} を入れる空き『その他手当』行がない"); continue
                 s = other[0]
-                note = f"『{unit}』の空き行がないため『{SLOT_UNIT[s['off']]}』行に入力（単位表示のみ相違・金額は同じ）"
-                issues.append(f"{sh}!B{s['r']}: {field} 単位表示が{SLOT_UNIT[s['off']]}（本来{unit}）")
+                if spec.get("fix_unit_display"):     # JP承認済: 単位表示の数式を対象行のみ書換え
+                    note = f"『{unit}』の空き行がないため『{SLOT_UNIT[s['off']]}』行に入力し、単位表示を{unit}に変更"
+                    plan.append(dict(sheet=sh, ref=f"F{s['r']}", formula=f'IF(G{s["r"]}>0,"{unit}","")',
+                                     replace_formula=True, item=field, note=f"単位表示 {SLOT_UNIT[s['off']]}→{unit}（JP指示）"))
+                else:
+                    note = f"『{unit}』の空き行がないため『{SLOT_UNIT[s['off']]}』行に入力（単位表示のみ相違・金額は同じ）"
+                    issues.append(f"{sh}!B{s['r']}: {field} 単位表示が{SLOT_UNIT[s['off']]}（本来{unit}）")
             used.add(s["r"])
             plan += [dict(sheet=sh, ref=f"B{s['r']}", value=lab, item=field, note=note),
                      dict(sheet=sh, ref=f"C{s['r']}", value=price, item=field),
@@ -122,13 +135,16 @@ def main():
         p, i = plan_employee(pkg, emp, pm, allowances(data))
         allplan += p; allissues += i
     for p in allplan:
-        pkg.set_value(p["sheet"], p["ref"], p["value"], allow_overwrite=p.get("overwrite", False))
+        if p.get("replace_formula"):
+            pkg.replace_formula(p["sheet"], p["ref"], value=p.get("value"), formula=p.get("formula"))
+        else:
+            pkg.set_value(p["sheet"], p["ref"], p["value"], allow_overwrite=p.get("overwrite", False))
     pkg.set_full_calc_on_load()
     pkg.save(out)
     json.dump(dict(plan=allplan, issues=allissues, log=pkg.log), open(plan_out, "w", encoding="utf-8"),
               ensure_ascii=False, indent=1)
     for p in allplan:
-        print(p["sheet"], p["ref"], p["value"], p.get("note", ""))
+        print(p["sheet"], p["ref"], p.get("value", p.get("formula")), p.get("note", ""))
     print("ISSUES:", allissues)
 
 

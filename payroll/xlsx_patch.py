@@ -132,6 +132,30 @@ class XlsxPackage:
         self.set_text(name, xml)
         self.log.append(dict(sheet=sheet, ref=ref, kind="input", old=old, new=new, value=value))
 
+    def replace_formula(self, sheet, ref, value=None, formula=None):
+        """APPROVED change only: replace a (non-shared) formula cell of the target block with a constant
+        `value` or a new `formula`. Style (s=) is kept. Shared formulas are refused."""
+        name = self.sheet_xml[sheet]
+        xml = self.text(name)
+        m = self._find_cell(xml, ref)
+        old = m.group(0)
+        if "<f" not in old:
+            raise ValueError(f"{sheet}!{ref} is not a formula cell")
+        if 't="shared"' in old:
+            raise PermissionError(f"{sheet}!{ref} is a shared formula - refusing")
+        head = re.match(r"<c ([^>]*?)>", old).group(1)
+        attrs = re.sub(r'\s*t="[^"]*"', "", head)
+        if formula is not None:
+            new = f'<c {attrs} t="str"><f>{html.escape(formula, quote=False)}</f><v/></c>'
+        elif isinstance(value, str):
+            new = f'<c {attrs} t="s"><v>{self._sst_index(value)}</v></c>'
+        else:
+            new = f"<c {attrs}><v>{fmt_num(value)}</v></c>"
+        xml = xml[:m.start()] + new + xml[m.end():]
+        self.set_text(name, xml)
+        self.log.append(dict(sheet=sheet, ref=ref, kind="approved_formula_change", old=old, new=new,
+                             value=formula if formula is not None else value))
+
     def set_cached(self, sheet, ref, value):
         """Refresh the cached result <v> of a FORMULA cell (formula text untouched)."""
         name = self.sheet_xml[sheet]

@@ -19,10 +19,14 @@ def calc(wv, t2, sheet, pm, emp, special_prices):
         basic, ot_rate, hol_rate = t2[grade]
     else:                                              # アルバイト様式: 日給は前月から引継ぎ(表2を参照しない)
         basic = ws[f"E{b('basic')}"].value; ot_rate = hol_rate = None
+    if emp.get("basic_override"):
+        basic = emp["basic_override"]["rate"]
     shokumu = ws[f"C{b('shokumu')}"].value or 0
     days = emp.get("出勤数", 0)
+    bq = emp.get("basic_qty", days)
     items = []
-    items.append(("基本給", days, basic, basic * days, "課税"))
+    if bq:
+        items.append(("基本給", bq, basic, basic * bq, "課税"))
     if shokumu and days:
         items.append(("職務手当", days, shokumu, shokumu * days, "課税"))
     for key, lab in (("yakushoku", "役職手当"), ("kikai", "機械手当"), ("tokubetsu", "特別手当")):

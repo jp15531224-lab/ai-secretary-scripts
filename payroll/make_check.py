@@ -1,7 +1,7 @@
 """Build 給与計算チェック.xlsx
 usage: python3 make_check.py ORIG.xlsx OUT.xlsx attendance.json plan.json diff_report.json notes.json CHECK.xlsx sheet...
 """
-import sys, json, re, openpyxl
+import sys, json, re, html, openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from layout import row, block_base
@@ -118,13 +118,16 @@ pk = XlsxPackage(orig); inv = {v: k for k, v in pk.sheet_xml.items()}
 drow = []
 for d in DF["inputs"]:
     def val(x):
+        f = re.search(r"<f>(.*?)</f>", x)
+        if f: return "=" + html.unescape(f.group(1))
         m = re.search(r"<v>(.*?)</v>", x)
         if not m: return "(空)"
         if 't="s"' in x:
             i = int(m.group(1))
             return pk.sst[i] if i < len(pk.sst) else DF["new_shared_strings"][i - len(pk.sst)]
         return float(m.group(1))
-    drow.append([inv.get(d["part"], d["part"]), d["ref"], "入力値", val(d["old"]), val(d["new"])])
+    drow.append([inv.get(d["part"], d["part"]), d["ref"], "承認済み変更(JP指示)" if d.get("approved") else "入力値",
+                 val(d["old"]), val(d["new"])])
 drow.append(["(数式の計算結果キャッシュ)", f"{DF['cached']}セル", "再計算結果", "旧結果", "新結果 (数式自体は不変)"])
 if DF.get("calcPr"):
     drow.append(["(ブック設定)", "calcPr", "設定", DF["calcPr"][0], DF["calcPr"][1] + "  ※Excelで開いた時に全再計算"])
